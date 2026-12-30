@@ -1,0 +1,36 @@
+# 音乐工坊 MusicStudio 依赖清单
+# 安装：python -m pip install -r requirements.txt
+
+# --- 必需：读取 / 导出 MIDI 文件 ---
+mido
+
+# --- 必需：.sf2 音色库发声，以及导出 WAV / MP3 的渲染 ---
+#（导出音频走程序内置合成器实时合成，所以导出 WAV / MP3 也必须先有 .sf2 音色库）
+pyfluidsynth
+
+# --- 必需：渲染与音频读写用的数值计算 ---
+numpy
+
+# --- 推荐：导出 MP3 的编码器，装完即可用，无需另装 ffmpeg ---
+# 不装则只能导出 WAV（若系统 PATH 里有 ffmpeg 也能导出 MP3）
+lameenc
+
+# --- 可选：音频轨录音与实时播放 ---
+sounddevice
+
+# --- 可选：MIDI 键盘实时演奏录制、用外部 MIDI 设备发声 ---
+python-rtmidi
+
+# --- 可选：读取 wav 之外的音频格式（flac / ogg / aiff）---
+soundfile
+
+# --- 简谱图片转 MIDI：图像处理与内置字形比对（不装则只有 Tesseract 那条路）---
+Pillow
+opencv-python
+
+# --- 简谱图片转 MIDI：可选，装了识别更准（还需另装 Tesseract 程序本体）---
+# 不装则用程序内置的字形比对，一样能转，只是准头差一点
+pytesseract
+
+# --- 可选：把程序打包成 Windows 单文件 exe ---
+pyinstaller
