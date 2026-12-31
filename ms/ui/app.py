@@ -421,7 +421,7 @@ class App(tk.Tk):
         e.add_command(label="新增轨道…", accelerator="Ctrl+Shift+N",
                       command=self.add_track_dialog)
         e.add_separator()
-        e.add_command(label="把整首曲子时间对齐到网格", command=self.quantize_clip)
+        e.add_command(label="把选中片段的音符对齐到网格", command=self.quantize_clip)
         e.add_separator()
         e.add_command(label="工程设置…", command=self.project_settings_dialog)
         m.add_cascade(label="编辑", menu=e)
@@ -3161,8 +3161,10 @@ class App(tk.Tk):
         return dialog
 
 
-    def delete_time_dialog(self):
-        head = self.transport.position
+    def delete_time_dialog(self, at=None):
+        """从 at（默认播放头）起删除一段时长，后面的内容整体前移。"""
+        head = (self.transport.position if at is None
+                else max(0.0, float(at)))
         seconds = simpledialog.askfloat(
             "删除时长", "从 %s 起删除多少秒？（后面的内容整体前移）" % format_timecode(head),
             initialvalue=2.0, minvalue=0.01, maxvalue=600.0, parent=self)
@@ -3242,16 +3244,21 @@ class App(tk.Tk):
 
     # ---------------------------------------------------------------- 工程
     # ------------------------------------------------------- 时间段剪贴板（跨轨）
-    def copy_range_dialog(self):
-        """选定一条或多条音轨的某个时间段，把区间里的内容复制下来。"""
+    def copy_range_dialog(self, t0=None, t1=None):
+        """选定一条或多条音轨的某个时间段，把区间里的内容复制下来。
+
+        t0/t1 供右键菜单传入点击位置：打开时直接以该处为默认起点。
+        """
         tracks = self.project.tracks
         if not tracks:
             self._set_status("工程里还没有音轨，无法复制时间段内容")
             return None
         head = max(0.0, float(self.transport.position))
+        start = head if t0 is None else max(0.0, float(t0))
+        end = start + 2.0 if t1 is None else max(0.0, float(t1))
         dialog = self._make_dialog("复制时间段内容", "480x420")
-        start_var = tk.StringVar(value="%.3f" % head)
-        end_var = tk.StringVar(value="%.3f" % (head + 2.0))
+        start_var = tk.StringVar(value="%.3f" % start)
+        end_var = tk.StringVar(value="%.3f" % end)
 
         grid = ttk.Frame(dialog.work)
         grid.pack(fill="x", padx=10, pady=(8, 4))
@@ -3358,8 +3365,11 @@ class App(tk.Tk):
                             clipboard.publish_hint(ok_sys, ok_file)))
         return True
 
-    def paste_range_dialog(self):
-        """把时间段剪贴板里的内容粘到指定起点、指定音轨上。"""
+    def paste_range_dialog(self, at=None):
+        """把时间段剪贴板里的内容粘到指定起点、指定音轨上。
+
+        at 供右键菜单传入点击位置，作为对话框里的默认粘贴起点。
+        """
         origin = self._sync_range_clipboard_from_external()
         cb = self._range_clipboard
         if not cb:
@@ -3369,7 +3379,8 @@ class App(tk.Tk):
         if not tracks:
             self._set_status("工程里还没有音轨")
             return None
-        head = max(0.0, float(self.transport.position))
+        head = (self.transport.position if at is None
+                else max(0.0, float(at)))
         src_list = [int(i) for i, _p in cb["items"]]
         dialog = self._make_dialog("粘贴时间段内容", "480x480")
 
@@ -3601,8 +3612,11 @@ class App(tk.Tk):
                         variable=var).pack(anchor="w")
         return var
 
-    def paste_clip_dialog(self):
-        """粘贴片段对话框：选目标轨、粘贴起点与粘贴方式。"""
+    def paste_clip_dialog(self, at=None, track_index=None):
+        """粘贴片段对话框：选目标轨、粘贴起点与粘贴方式。
+
+        at / track_index 供右键菜单传入点击位置与目标轨，作为默认值。
+        """
         origin = self._sync_clipboard_from_external()
         if not self._clip_clipboard:
             self._set_status("剪贴板里还没有片段（先用 Ctrl+C 复制一个片段）")
@@ -3612,7 +3626,8 @@ class App(tk.Tk):
             self._set_status("工程里还没有音轨")
             return None
         kind = self._clip_clipboard[0].kind
-        head = max(0.0, float(self.transport.position))
+        head = (self.transport.position if at is None
+                else max(0.0, float(at)))
         dialog = self._make_dialog("粘贴片段", "480x470")
 
         grid = ttk.Frame(dialog.work)
@@ -3634,7 +3649,8 @@ class App(tk.Tk):
             anchor="w", padx=14, pady=(6, 0))
         box = ttk.Frame(dialog.work)
         box.pack(fill="both", expand=True, padx=14, pady=4)
-        default = self.current_track_index()
+        default = (self.current_track_index() if track_index is None
+                   else int(track_index))
         if not (0 <= default < len(tracks) and tracks[default].kind == kind):
             default = -1
             for i, tr in enumerate(tracks):
@@ -3753,6 +3769,8 @@ class App(tk.Tk):
         if not (0 <= int(track_index) < len(tracks)):
             track_index = 0
         track_index = int(track_index)
+        head = max(0.0, float(self.transport.position))
+        base = head if t0 is None else max(0.0, float(t0))
         dialog = self._make_dialog("合并片段", "500x470")
 
         grid = ttk.Frame(dialog.work)
@@ -3777,16 +3795,15 @@ class App(tk.Tk):
 
         rgrid = ttk.Frame(dialog.work)
         rgrid.pack(fill="x", padx=14, pady=(6, 2))
-        head = max(0.0, float(self.transport.position))
         ttk.Label(rgrid, text="起点（秒，也可写 1:02.5）").grid(
             row=0, column=0, sticky="w", padx=4, pady=3)
-        start_var = tk.StringVar(value="%.3f" % (head if t0 is None else float(t0)))
+        start_var = tk.StringVar(value="%.3f" % base)
         ttk.Entry(rgrid, textvariable=start_var, width=16).grid(
             row=0, column=1, sticky="w", padx=4, pady=3)
         ttk.Label(rgrid, text="终点（秒）").grid(row=1, column=0, sticky="w",
                                              padx=4, pady=3)
         end_var = tk.StringVar(
-            value="%.3f" % ((head + 2.0) if t1 is None else float(t1)))
+            value="%.3f" % ((base + 2.0) if t1 is None else float(t1)))
         ttk.Entry(rgrid, textvariable=end_var, width=16).grid(
             row=1, column=1, sticky="w", padx=4, pady=3)
 
@@ -3876,16 +3893,21 @@ class App(tk.Tk):
         self.merge_clips_dialog()
         return "break"
 
-    def delete_range_dialog(self):
-        """删除一段时间内、指定音轨或全部音轨上的内容。"""
+    def delete_range_dialog(self, t0=None, t1=None):
+        """删除一段时间内、指定音轨或全部音轨上的内容。
+
+        t0/t1 供右键菜单传入点击位置，作为默认起止时间。
+        """
         tracks = self.project.tracks
         if not tracks:
             self._set_status("工程里还没有音轨，无法删除时间段内容")
             return
         head = max(0.0, float(self.transport.position))
+        start = head if t0 is None else max(0.0, float(t0))
+        end = start + 2.0 if t1 is None else max(0.0, float(t1))
         dialog = self._make_dialog("删除时间段内容", "470x410")
-        start_var = tk.StringVar(value="%.3f" % head)
-        end_var = tk.StringVar(value="%.3f" % (head + 2.0))
+        start_var = tk.StringVar(value="%.3f" % start)
+        end_var = tk.StringVar(value="%.3f" % end)
         ripple_var = tk.BooleanVar(value=False)
 
         grid = ttk.Frame(dialog.work)

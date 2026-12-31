@@ -613,10 +613,98 @@ class TimelineView(ttk.Frame):
         setattr(tr, name, not bool(getattr(tr, name, False)))
         self.app.on_project_changed("已切换 %s" % tr.name)
 
+    def _paste_mode_menu(self, menu):
+        """把「粘贴方式」放进右键菜单，和顶部编辑菜单共用同一个状态。"""
+        paste_menu = tk.Menu(menu, tearoff=0)
+        paste_menu.add_radiobutton(
+            label="同时存在（叠加写入，不删原有内容）", value="overlay",
+            variable=self.app.paste_mode_var, command=self.app.set_paste_mode)
+        paste_menu.add_radiobutton(
+            label="覆盖（先把目标时间段清空再写入）", value="replace",
+            variable=self.app.paste_mode_var, command=self.app.set_paste_mode)
+        menu.add_cascade(label="粘贴方式", menu=paste_menu)
+
+    def _clipboard_menu(self, menu, at=None, track_index=None,
+                        include_track=False, include_clip_shortcut=True):
+        """右键菜单里的剪贴板入口：片段、时间段与音轨剪贴板。"""
+        clip_menu = tk.Menu(menu, tearoff=0)
+        if include_track:
+            clip_menu.add_command(label="复制这条音轨（Ctrl+Shift+C）",
+                                  command=self.app.copy_current_track)
+            clip_menu.add_command(label="剪切这条音轨（Ctrl+Shift+X）",
+                                  command=self.app.cut_current_track)
+            clip_menu.add_command(
+                label="粘贴音轨到下方（Ctrl+Shift+V）",
+                command=lambda: self.app.paste_track(
+                    None if track_index is None else int(track_index) + 1))
+            clip_menu.add_separator()
+        if include_clip_shortcut:
+            clip_menu.add_command(label="粘贴片段到当前轨道（Ctrl+V）",
+                                  command=self.app.paste_clip_shortcut)
+        clip_menu.add_command(
+            label="粘贴片段…（选目标轨与位置）",
+            command=lambda: self.app.paste_clip_dialog(
+                at=at, track_index=track_index))
+        clip_menu.add_command(
+            label="读取系统剪贴板里的片段（跨窗口 / 跨进程）",
+            command=self.app.pull_shared_clipboard)
+        clip_menu.add_separator()
+        clip_menu.add_command(
+            label="读取系统剪贴板里的时间段内容（跨窗口 / 跨进程）",
+            command=self.app.pull_shared_range_clipboard)
+        self._paste_mode_menu(clip_menu)
+        menu.add_cascade(label="剪贴板", menu=clip_menu)
+
+    def _add_time_actions(self, menu, at_time, track_index=None):
+        """把与“时间”有关的编辑命令收进一个子菜单，默认值取右键位置。"""
+        at = max(0.0, float(at_time))
+        if track_index is not None:
+            menu.add_command(label="在此处新建 MIDI 片段",
+                             command=lambda: self.app.add_clip_at(track_index, at))
+            menu.add_command(label="粘贴片段到这条轨道（Ctrl+V）",
+                             command=lambda: self.app.paste_clip(track_index, at))
+        menu.add_command(label="把播放头移到这里",
+                         command=lambda: self.app.set_playhead(at))
+        menu.add_separator()
+
+        time_menu = tk.Menu(menu, tearoff=0)
+        time_menu.add_command(
+            label="在此处插入空白时间段…（Ctrl+Alt+I）",
+            command=lambda: self.app.insert_gap_dialog(at))
+        time_menu.add_command(
+            label="删除这里之后一段时长…",
+            command=lambda: self.app.delete_time_dialog(at))
+        time_menu.add_command(
+            label="删除时间段内容…",
+            command=lambda: self.app.delete_range_dialog(t0=at))
+        time_menu.add_command(
+            label="复制时间段内容…（Ctrl+Alt+C）",
+            command=lambda: self.app.copy_range_dialog(t0=at))
+        time_menu.add_command(
+            label="粘贴时间段内容…（Ctrl+Alt+V）",
+            command=lambda: self.app.paste_range_dialog(at=at))
+        if track_index is not None:
+            time_menu.add_separator()
+            time_menu.add_command(
+                label="合并这条轨在这段时间里的片段…",
+                command=lambda: self.app.merge_clips_dialog(track_index, t0=at))
+        menu.add_cascade(label="时间操作", menu=time_menu)
+
+        self._clipboard_menu(
+            menu, at=at, track_index=track_index,
+            include_track=track_index is not None,
+            include_clip_shortcut=track_index is None)
+
+    def _time_menu(self, event, at_time, track_index=None):
+        """标尺 / 时间线空白处的右键菜单。"""
+        menu = tk.Menu(self, tearoff=0)
+        self._add_time_actions(menu, at_time, track_index)
+        self._popup(menu, event)
+
     def _track_menu(self, idx, event, at_time=None):
         """轨头右键菜单：换音色、整条轨升降调、静音/独奏/录音待命、属性、复制、删除。
 
-        卷帘工具条上的按钮都收进了菜单：整体降/升、单独播放、删除等都能在这里找到。
+        在轨道空白处右键时，会先给出以点击位置为默认值的时间操作。
         """
         p = self.app.project
         if not (0 <= idx < len(p.tracks)):
@@ -625,14 +713,7 @@ class TimelineView(ttk.Frame):
         self.app.select_track(idx)
         menu = tk.Menu(self, tearoff=0)
         if at_time is not None:
-            menu.add_command(label="在此处新建 MIDI 片段",
-                             command=lambda: self.app.add_clip_at(idx, at_time))
-            menu.add_command(label="粘贴片段到这条轨道（Ctrl+V）",
-                             command=lambda: self.app.paste_clip(idx, at_time))
-            menu.add_command(label="把播放头移到这里",
-                             command=lambda: self.app.set_playhead(max(0.0, at_time)))
-            menu.add_command(label="在此处插入空白时间段…",
-                             command=lambda: self.app.insert_gap_dialog(at_time))
+            self._add_time_actions(menu, at_time, idx)
             menu.add_separator()
         if tr.kind == "midi":
             label = self.app.track_instrument_label(tr) or "未设置"
@@ -657,6 +738,10 @@ class TimelineView(ttk.Frame):
                          command=lambda: self.app.transpose_scope("track", 12, idx))
         menu.add_command(label="整条音轨移调…",
                          command=lambda: self.app.transpose_dialog("track"))
+        menu.add_command(label="调整整条音轨力度…",
+                         command=lambda: self.app.velocity_dialog("track"))
+        menu.add_command(label="合并这条轨上的片段…",
+                         command=lambda: self.app.merge_clips_dialog(idx))
         menu.add_separator()
         menu.add_command(label=("取消静音" if tr.mute else "静音"),
                          command=lambda: self._toggle_flag(idx, "mute"))
@@ -667,6 +752,8 @@ class TimelineView(ttk.Frame):
         menu.add_separator()
         menu.add_command(label="轨道属性…",
                          command=lambda: self.app.track_props_dialog(idx))
+        if at_time is None:
+            self._clipboard_menu(menu, track_index=idx, include_track=True)
         menu.add_command(label="复制这条轨道到下方（Ctrl+D）",
                          command=lambda: self.app.duplicate_track(idx))
         menu.add_command(label="删除这条轨道",
@@ -676,6 +763,9 @@ class TimelineView(ttk.Frame):
 
     def _on_right(self, event):
         x, y = event.x, event.y
+        if y < RULER_H and x > HEADER_W:
+            self._time_menu(event, max(0.0, self.x_to_time(x)))
+            return
         idx = self.track_at_y(y)
         if idx is None:
             menu = tk.Menu(self, tearoff=0)
@@ -695,6 +785,8 @@ class TimelineView(ttk.Frame):
         menu = tk.Menu(self, tearoff=0)
         menu.add_command(label="打开钢琴卷帘编辑",
                          command=lambda: self.app.show_roll(clip))
+        menu.add_command(label="修改时间…（Ctrl+T）",
+                         command=self.app.edit_time_dialog)
         menu.add_command(label="合并这条轨上的片段…",
                          command=lambda: self.app.merge_clips_dialog(idx))
         menu.add_separator()
@@ -706,6 +798,25 @@ class TimelineView(ttk.Frame):
                          command=lambda: self.app.transpose_dialog("clip"))
         menu.add_command(label="调整这个片段的力度…",
                          command=lambda: self.app.velocity_dialog("clip"))
+        if getattr(clip, "kind", "midi") == "midi":
+            menu.add_command(label="把这个片段的音符对齐到网格",
+                             command=self.app.quantize_clip)
+            menu.add_command(label="把这个片段的音符时长填满所在格子",
+                             command=self.app.align_note_lengths)
+            drag_menu = tk.Menu(menu, tearoff=0)
+            drag_menu.add_radiobutton(
+                label="跟随网格（每步走一格）", value="grid",
+                variable=self.app.drag_precision_var,
+                command=lambda: self.app.set_drag_precision("grid"))
+            drag_menu.add_radiobutton(
+                label="自由微调（按 1 毫秒移动）", value="free",
+                variable=self.app.drag_precision_var,
+                command=lambda: self.app.set_drag_precision("free"))
+            menu.add_cascade(label="拖动精度", menu=drag_menu)
+            menu.add_checkbutton(
+                label="改音符时长时后续音符跟着平移（涟漪编辑）",
+                variable=self.app.ripple_var,
+                command=self.app.toggle_ripple_notes)
         menu.add_command(label="单独播放这个片段（Ctrl+E）",
                          command=lambda: self.app.play_selected_clip())
         menu.add_command(label="循环播放这个片段",
@@ -726,6 +837,8 @@ class TimelineView(ttk.Frame):
                          command=self.app.cut_selected_clip)
         menu.add_command(label="就地再复制一份",
                          command=lambda: self.app.duplicate_clip(idx, clip))
+        self._clipboard_menu(menu, at=clip.start, track_index=idx,
+                             include_clip_shortcut=False)
         others = [(i2, other) for i2, other in enumerate(self.app.project.tracks)
                   if i2 != idx and other.kind == clip.kind]
         if others:
