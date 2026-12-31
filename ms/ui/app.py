@@ -358,70 +358,8 @@ class App(tk.Tk):
         e.add_command(label="撤销", accelerator="Ctrl+Z", command=self.undo)
         e.add_command(label="重做", accelerator="Ctrl+Y", command=self.redo)
         e.add_separator()
-        e.add_command(label="修改时间…", accelerator="Ctrl+T", command=self.edit_time_dialog)
-        e.add_command(label="插入空白时间段…（指定位置与长度）", accelerator="Ctrl+Alt+I",
-                      command=self.insert_gap_dialog)
-        e.add_command(label="删除播放头后一段时长…", command=self.delete_time_dialog)
-        e.add_command(label="删除时间段内容…", command=self.delete_range_dialog)
-        e.add_command(label="复制时间段内容…", accelerator="Ctrl+Alt+C",
-                      command=self.copy_range_dialog)
-        e.add_command(label="粘贴时间段内容…", accelerator="Ctrl+Alt+V",
-                      command=self.paste_range_dialog)
-        e.add_command(label="读取系统剪贴板里的时间段内容（跨窗口 / 跨进程）",
-                      command=self.pull_shared_range_clipboard)
-        e.add_command(label="粘贴片段…（选目标轨与位置）",
-                      command=self.paste_clip_dialog)
-        e.add_command(label="读取系统剪贴板里的片段（跨窗口 / 跨进程）",
-                      command=self.pull_shared_clipboard)
-        paste_mode_menu = tk.Menu(e, tearoff=0)
-        paste_mode_menu.add_radiobutton(
-            label="同时存在（叠加写入，不删原有内容；默认）", value="overlay",
-            variable=self.paste_mode_var, command=self.set_paste_mode)
-        paste_mode_menu.add_radiobutton(
-            label="覆盖（先把目标时间段清空再写入）", value="replace",
-            variable=self.paste_mode_var, command=self.set_paste_mode)
-        e.add_cascade(label="粘贴方式", menu=paste_mode_menu)
-        e.add_command(label="合并片段…（同一轨合成一个）", accelerator="Ctrl+Alt+M",
-                      command=self.merge_clips_dialog)
-        e.add_command(label="音符时长对齐到网格（填满所在格子）",
-                      command=self.align_note_lengths)
         e.add_command(label="选中音符后：← → 移时间、↑ ↓ 移音高（Shift 走一拍 / 八度）",
                       state="disabled")
-        drag_prec_menu = tk.Menu(e, tearoff=0)
-        drag_prec_menu.add_radiobutton(
-            label="跟随网格（默认；每步走一格）", value="grid",
-            variable=self.drag_precision_var, command=self.set_drag_precision)
-        drag_prec_menu.add_radiobutton(
-            label="自由微调（不吸附，按 1 毫秒移动）", value="free",
-            variable=self.drag_precision_var, command=self.set_drag_precision)
-        e.add_cascade(label="拖动精度（拖音符时每步走多少）", menu=drag_prec_menu)
-        e.add_checkbutton(
-            label="改音符时长时后续音符实时跟着平移（涟漪编辑）",
-            variable=self.ripple_var, command=self.toggle_ripple_notes)
-
-        e.add_separator()
-        e.add_command(label="移调（升调 / 降调）…", accelerator="Ctrl+Shift+T",
-                      command=self.transpose_dialog)
-        e.add_command(label="调整力度（整轨 / 整片段）…", accelerator="Ctrl+Alt+L",
-                      command=self.velocity_dialog)
-        e.add_separator()
-        e.add_command(label="复制片段", accelerator="Ctrl+C", command=self.copy_selected_clip)
-        e.add_command(label="剪切片段", accelerator="Ctrl+X", command=self.cut_selected_clip)
-        e.add_command(label="粘贴片段到当前轨道", accelerator="Ctrl+V",
-                      command=self.paste_clip_shortcut)
-        e.add_command(label="删除选中片段", accelerator="Delete", command=self.delete_selected_clip)
-        e.add_separator()
-        e.add_command(label="复制音轨", accelerator="Ctrl+Shift+C", command=self.copy_current_track)
-        e.add_command(label="剪切音轨", accelerator="Ctrl+Shift+X", command=self.cut_current_track)
-        e.add_command(label="粘贴音轨到下方", accelerator="Ctrl+Shift+V", command=self.paste_track)
-        e.add_command(label="复制音轨到下方", accelerator="Ctrl+D", command=self.duplicate_track)
-        e.add_command(label="删除当前音轨", command=self.delete_current_track)
-        e.add_separator()
-        e.add_command(label="轨道属性…", command=self.track_props_dialog)
-        e.add_command(label="新增轨道…", accelerator="Ctrl+Shift+N",
-                      command=self.add_track_dialog)
-        e.add_separator()
-        e.add_command(label="把选中片段的音符对齐到网格", command=self.quantize_clip)
         e.add_separator()
         e.add_command(label="工程设置…", command=self.project_settings_dialog)
         m.add_cascade(label="编辑", menu=e)
