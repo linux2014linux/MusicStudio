@@ -24,6 +24,10 @@ python-rtmidi
 # --- 可选：读取 wav 之外的音频格式（flac / ogg / aiff）---
 soundfile
 
+# --- 可选：文件菜单「音频转 MIDI」使用的本地转录模型 ---
+#（支持 mp3 / wav / flac 等转 .mid；不装时该菜单会给出安装提示）
+basic-pitch
+
 # --- 简谱图片转 MIDI：图像处理与内置字形比对（不装则只有 Tesseract 那条路）---
 Pillow
 opencv-python

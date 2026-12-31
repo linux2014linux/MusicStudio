@@ -535,19 +535,40 @@ class TesseractEngine(object):
         self.available()
         return self._failed or ""
 
-    def recognize(self, crop):
-        """crop：uint8 灰度、白底黑字。返回 (字符, 置信度)。"""
+    def _single_char_image(self, crop):
+        """把裁剪区整理成 Tesseract 更喜欢的单字符图。
+
+        原实现把附点、八度点和减时线一起交给 Tesseract，psm=10 时容易被
+        当成多个字符或噪声；这里先取主字形、放大并加白边。
+        """
         import cv2
-        if crop.size == 0 or crop.shape[0] < 3:
-            return "", -1.0
-        scale = 64.0 / max(1, crop.shape[0])
-        img = cv2.resize(crop, (max(8, int(crop.shape[1] * scale)), 64),
+        if crop.size == 0 or crop.shape[0] < 3 or crop.shape[1] < 2:
+            return None
+        bin_img = cv2.threshold(crop, 0, 255,
+                                cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+        if bin_img is None or not bin_img.any():
+            return None
+        try:
+            n, labels, stats, _c = cv2.connectedComponentsWithStats(
+                (bin_img < 128).astype(np.uint8), connectivity=8)
+            if n > 1:
+                pick = max(range(1, n),
+                           key=lambda i: stats[i][4] * (1 + stats[i][3]))
+                bin_img = np.where(labels == pick, 0, 255).astype(np.uint8)
+        except Exception:
+            pass
+        scale = 96.0 / max(1, bin_img.shape[0])
+        img = cv2.resize(bin_img,
+                         (max(10, int(bin_img.shape[1] * scale)), 96),
                          interpolation=cv2.INTER_CUBIC)
-        img = cv2.threshold(img, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
-        img = cv2.copyMakeBorder(img, 16, 16, 16, 16, cv2.BORDER_CONSTANT, value=255)
+        return cv2.copyMakeBorder(img, 24, 24, 24, 24,
+                                  cv2.BORDER_CONSTANT, value=255)
+
+    def _read_one(self, img, psm):
         try:
             data = self._mod.image_to_data(
-                img, config="--psm 10 -c tessedit_char_whitelist=01234567",
+                img,
+                config="--psm %d -c tessedit_char_whitelist=01234567" % psm,
                 output_type=self._mod.Output.DICT)
         except Exception:
             return "", -1.0
@@ -563,6 +584,19 @@ class TesseractEngine(object):
         if best and best[0] not in "01234567":
             return "", -1.0
         return best[:1], conf
+
+    def recognize(self, crop):
+        """crop：uint8 灰度、白底黑字。返回 (字符, 置信度)。"""
+        img = self._single_char_image(crop)
+        if img is None:
+            return "", -1.0
+        # psm=10 最适合单字符；置信度不足时再用 psm=8 复核，避免每个音都调用两次。
+        best = self._read_one(img, 10)
+        if best[1] < 82.0:
+            ch, conf = self._read_one(img, 8)
+            if ch and conf > best[1]:
+                best = (ch, conf)
+        return best
 
 
 _TEMPLATE_FONTS = [
@@ -586,11 +620,16 @@ _TEMPLATE_FONTS = [
 ]
 
 
-def _find_font_path():
-    """找一个能渲染数字的字体文件；先按清单找，再扫系统字体目录兜底。"""
+def _find_font_paths(limit=10):
+    """收集多个能渲染数字的系统字体，用于内置字形投票。
+
+    只用一个字体时，截图换一种字体（雅黑、黑体、宋体、Arial）就可能把
+    1/7、3/5、6/0 认错；多字体模板投票能明显降低这种系统性误差。
+    """
+    out = []
     for p in _TEMPLATE_FONTS:
-        if os.path.exists(p):
-            return p
+        if os.path.isfile(p) and p not in out:
+            out.append(p)
     for d in ("C:/Windows/Fonts", "/usr/share/fonts", "/System/Library/Fonts",
               "/usr/local/share/fonts", os.path.expanduser("~/.fonts")):
         try:
@@ -598,11 +637,20 @@ def _find_font_path():
         except Exception:
             continue
         for name in names:
-            if name.lower().endswith((".ttf", ".ttc", ".otf")):
-                p = os.path.join(d, name)
-                if os.path.isfile(p):
-                    return p
-    return None
+            if not name.lower().endswith((".ttf", ".ttc", ".otf")):
+                continue
+            p = os.path.join(d, name)
+            if os.path.isfile(p) and p not in out:
+                out.append(p)
+            if len(out) >= max(1, int(limit)):
+                return out[:max(1, int(limit))]
+    return out[:max(1, int(limit))]
+
+
+def _find_font_path():
+    """兼容旧接口：返回第一个可用字体。"""
+    paths = _find_font_paths(1)
+    return paths[0] if paths else None
 
 
 def _cv2_or_error():
@@ -643,18 +691,19 @@ def _normalize_mask(mask, size):
 
 
 class TemplateEngine(object):
-    """内置字形比对：拿系统字体渲染的 0~7 当模板，和候选比形状。
+    """内置多字体字形比对：用多种系统字体渲染 0~7，再按形状投票。
 
-    准头不如 Tesseract，但不用另外装东西，程序自带就能用。
-    输出的置信度是形状重合度百分比，门槛比 Tesseract 略低一点。
+    输出置信度仍是 0~100。它不依赖 Tesseract，适合作为兜底和交叉验证。
     """
 
     name = "内置字形比对"
     min_conf = 45.0
 
-    def __init__(self, size=64):
-        self.size = size
+    def __init__(self, size=64, max_fonts=8):
+        self.size = int(size)
+        self.max_fonts = int(max_fonts)
         self._templates = None
+        self._font_count = 0
         self._reason = ""
 
     def available(self):
@@ -665,85 +714,171 @@ class TemplateEngine(object):
         except Exception as exc:
             self._reason = "缺少图像处理组件 Pillow（%s），内置字形比对不可用" % exc
             return False
-        font_path = _find_font_path()
-        if not font_path:
+        paths = _find_font_paths(self.max_fonts)
+        if not paths:
             self._reason = "系统里没找到可用的字体文件，内置字形比对不可用"
             return False
-        try:
-            font = ImageFont.truetype(font_path, 64)
-        except Exception as exc:
-            self._reason = "字体文件加载失败（%s）" % exc
-            return False
         size = self.size
-        grids = {}
-        for ch in "01234567":
-            im = Image.new("L", (size * 2, size * 2), 255)
-            ImageDraw.Draw(im).text((12, 12), ch, font=font, fill=0)
-            if not im.getbbox():
+        templates = []
+        loaded = 0
+        for font_path in paths:
+            try:
+                font = ImageFont.truetype(font_path, 72)
+            except Exception:
                 continue
-            mask = np.asarray(im, dtype=np.uint8) < 128
-            g = _normalize_mask(mask, size)
-            if g is None:
-                continue
-            grids[ch] = g
-        if not grids:
+            grids = {}
+            for ch in "01234567":
+                im = Image.new("L", (size * 2, size * 2), 255)
+                ImageDraw.Draw(im).text((16, 16), ch, font=font, fill=0)
+                if not im.getbbox():
+                    continue
+                mask = np.asarray(im, dtype=np.uint8) < 128
+                g = _normalize_mask(mask, size)
+                if g is None:
+                    continue
+                grids[ch] = g
+            if len(grids) == 8:
+                templates.append(grids)
+                loaded += 1
+        if not templates:
             self._reason = "字体渲染不出数字模板，内置字形比对不可用"
             return False
-        self._templates = grids
+        self._templates = templates
+        self._font_count = loaded
         return True
 
     def reason(self):
         self.available()
         return self._reason
 
+    def _mask(self, crop):
+        """取裁剪里的主字形。附点、八度点和减时线不参与数字识别。"""
+        import cv2
+        if getattr(crop, "size", 0) == 0 or crop.shape[0] < 3 or crop.shape[1] < 2:
+            return None
+        bin_img = cv2.threshold(crop, 0, 255,
+                                cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1] < 128
+        if not bin_img.any():
+            return None
+        try:
+            n, labels, stats, _ = cv2.connectedComponentsWithStats(
+                bin_img.astype(np.uint8), connectivity=8)
+        except Exception:
+            return _normalize_mask(bin_img, self.size)
+        if n <= 1:
+            return _normalize_mask(bin_img, self.size)
+        # 主字形优先“面积 × 高度”，比只看高度更稳：防止粗大的附点抢走数字。
+        pick = max(range(1, n), key=lambda i: stats[i][4] * (1 + stats[i][3]))
+        return _normalize_mask(labels == pick, self.size)
+
     def recognize(self, crop):
         import cv2
         if not self.available():
             return "", -1.0
-        if getattr(crop, "size", 0) == 0 or crop.shape[0] < 3 or crop.shape[1] < 2:
-            return "", -1.0
-        big = cv2.threshold(crop, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1] < 128
-        if not big.any():
-            return "", -1.0
-        # 只看最大的那块：把旁边的附点、八度点、减时线挡在外面
-        # （数字通常是最高的块，横线很矮，所以先比高度再比面积）
-        try:
-            n, labels, stats, _c = cv2.connectedComponentsWithStats(
-                big.astype(np.uint8), connectivity=8)
-        except Exception:
-            n = 1
-        if n > 1:
-            pick = max(range(1, n), key=lambda i: (stats[i][3], stats[i][4]))
-            big = (labels == pick)
-        canvas = _normalize_mask(big, self.size)
+        canvas = self._mask(crop)
         if canvas is None:
             return "", -1.0
-        kernel = np.ones((3, 3), np.uint8)
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
         probe = cv2.dilate(canvas.astype(np.uint8), kernel).astype(bool)
-        best, score = "", -1.0
-        for ch, tpl in self._templates.items():
-            t_d = cv2.dilate(tpl.astype(np.uint8), kernel).astype(bool)
-            inter = float(np.logical_and(probe, t_d).sum())
-            union = float(np.logical_or(probe, t_d).sum())
-            if union <= 0:
-                continue
-            iou = inter / union
-            if iou > score:
-                best, score = ch, iou
+        by_char = {ch: [] for ch in "01234567"}
+        winners = []
+        for grids in self._templates:
+            local = []
+            for ch, tpl in grids.items():
+                t_d = cv2.dilate(tpl.astype(np.uint8), kernel).astype(bool)
+                inter = float(np.logical_and(probe, t_d).sum())
+                union = float(np.logical_or(probe, t_d).sum())
+                if union <= 0:
+                    continue
+                score = inter / union
+                by_char[ch].append(score)
+                local.append((score, ch))
+            if local:
+                local.sort(reverse=True)
+                winners.append(local[0][1])
+        if not any(by_char.values()):
+            return "", -1.0
+        means = {ch: float(np.mean(v)) for ch, v in by_char.items() if v}
+        maxima = {ch: float(np.max(v)) for ch, v in by_char.items() if v}
+        votes = {ch: winners.count(ch) for ch in by_char if by_char[ch]}
+        # 最高分代表“最像的字体”，平均分防止某一种字体的偶然高分压过多数。
+        best = max(means, key=lambda ch: (means[ch], maxima[ch], votes[ch]))
+        score = 0.68 * maxima[best] + 0.32 * means[best]
+        if self._font_count > 1:
+            score += 0.035 * votes[best]
+            score = min(0.99, score)
         return best, score * 100.0
+
+
+class HybridEngine(object):
+    """自动模式：Tesseract 与多字体内置比对互相校验。
+
+    两个引擎一致时直接采用；不一致时把模板置信度归一化后与 Tesseract
+    比较，避免 Tesseract 对单字符 psm 模式偶尔把 1/7、6/0 认错。
+    """
+
+    name = "多引擎融合"
+    min_conf = 45.0
+
+    def __init__(self):
+        self.tesseract = TesseractEngine()
+        self.template = TemplateEngine()
+        ok_t = self.tesseract.available()
+        ok_p = self.template.available()
+        self.name = ("多引擎融合" if ok_t and ok_p else
+                     self.tesseract.name if ok_t else self.template.name)
+
+    def available(self):
+        return self.tesseract.available() or self.template.available()
+
+    def reason(self):
+        return "；".join(x for x in (self.tesseract.reason(), self.template.reason()) if x)
+
+    @staticmethod
+    def _template_conf(conf):
+        """把模板 IoU 分数大致映射到 0~100 的置信度尺度。"""
+        if conf < 0:
+            return -1.0
+        return max(-1.0, min(100.0, (float(conf) - 35.0) * 100.0 / 45.0))
+
+    def recognize(self, crop):
+        t_ch, t_conf = self.tesseract.recognize(crop) if self.tesseract.available() else ("", -1.0)
+        p_ch, p_conf = self.template.recognize(crop) if self.template.available() else ("", -1.0)
+        if not t_ch and not p_ch:
+            return "", -1.0
+        if not t_ch:
+            return p_ch, p_conf
+        if not p_ch:
+            return t_ch, t_conf
+        if t_ch == p_ch:
+            # 一致时给更高置信度，减少被 OCR_MIN_CONF 误判为 ?。
+            return t_ch, max(t_conf, self._template_conf(p_conf) + 10.0)
+        p_norm = self._template_conf(p_conf)
+        if t_conf >= OCR_MIN_CONF and t_conf >= p_norm + 12.0:
+            return t_ch, t_conf
+        if p_conf >= self.template.min_conf and p_norm >= t_conf:
+            return p_ch, p_conf
+        return (t_ch, t_conf) if t_conf >= p_norm else (p_ch, p_conf)
 
 
 _TESS = None
 _TMPL = None
+_HYBRID = None
 
 
 def get_engine(which="auto"):
-    """按优先级取识别引擎：auto / tesseract / template。"""
-    global _TESS, _TMPL
+    """取识别引擎：auto（多引擎融合）/ tesseract / template。"""
+    global _TESS, _TMPL, _HYBRID
     if _TESS is None:
         _TESS = TesseractEngine()
     if _TMPL is None:
         _TMPL = TemplateEngine()
+    if which in ("auto", "hybrid", "融合", "多引擎融合"):
+        if _HYBRID is None:
+            _HYBRID = HybridEngine()
+        if not _HYBRID.available():
+            raise JianpuError("没有可用的简谱数字识别引擎：%s" % _HYBRID.reason())
+        return _HYBRID
     if which == "tesseract":
         if not _TESS.available():
             raise JianpuError("没有可用的 Tesseract：%s" % _TESS.reason())
@@ -752,11 +887,7 @@ def get_engine(which="auto"):
         if not _TMPL.available():
             raise JianpuError("内置字形比对不可用：%s" % _TMPL.reason())
         return _TMPL
-    if _TESS.available():
-        return _TESS
-    if _TMPL.available():
-        return _TMPL
-    raise JianpuError("没有可用的简谱数字识别引擎：%s" % (_TESS.reason() or _TMPL.reason()))
+    raise JianpuError("未知的简谱识别引擎：%s" % which)
 
 
 def engine_status():
@@ -772,8 +903,14 @@ def engine_status():
         _TMPL = TemplateEngine()
     ok_t = _TESS.available()
     ok_p = _TMPL.available()
-    parts = ["Tesseract 可用" if ok_t else "Tesseract 没装（用内置字形比对）",
-             "内置字形比对可用" if ok_p else "内置字形比对不可用（%s）" % _TMPL.reason()]
+    if ok_t and ok_p:
+        mode = "自动模式为多引擎融合（Tesseract + 多字体内置比对）"
+    else:
+        mode = "自动模式使用可用引擎"
+    parts = ["Tesseract 可用" if ok_t else "Tesseract 没装（用内置多字体字形比对）",
+             "内置多字体字形比对可用（%d 种字体）" % _TMPL._font_count
+              if ok_p else "内置字形比对不可用（%s）" % _TMPL.reason(),
+             mode]
     return (ok_t or ok_p), "；".join(parts)
 
 
@@ -808,6 +945,56 @@ def _binarize(gray, target_short=900, max_short=2600):
     # 去孤立小噪点
     bin1 = cv2.morphologyEx(bin1, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
     return gray, bin1
+
+
+def _estimate_skew(bin_img):
+    """从近似水平笔画估计小幅倾斜角（度）。没有把握返回 0。"""
+    import cv2
+    h, w = bin_img.shape[:2]
+    min_len = max(40, int(min(w, h) * 0.18))
+    lines = cv2.HoughLinesP(bin_img, 1, np.pi / 180.0, threshold=80,
+                            minLineLength=min_len,
+                            maxLineGap=max(5, int(h * 0.02)))
+    if lines is None:
+        return 0.0
+    angles = []
+    for x1, y1, x2, y2 in np.asarray(lines).reshape(-1, 4):
+        dx, dy = float(x2 - x1), float(y2 - y1)
+        if abs(dx) < 1e-6:
+            continue
+        ang = np.degrees(np.arctan2(dy, dx))
+        # 只用近水平线：小节线、增时线、减时线最可靠，竖线/斜笔画不参与。
+        if 0.12 < abs(ang) < 8.0:
+            angles.append(float(ang))
+    if len(angles) < 3:
+        return 0.0
+    med = float(np.median(angles))
+    # Hough 线方向可能相反；统一符号后中位数太分散就不旋转。
+    if med < 0:
+        angles = [-a for a in angles]
+        med = -med
+    spread = float(np.percentile(angles, 75) - np.percentile(angles, 25))
+    if spread > 2.0:
+        return 0.0
+    return med
+
+
+def _deskew(gray, bin_img, color):
+    """小幅自动摆正。手机拍照常差 1~3 度，这会显著影响连通域和行分组。"""
+    import cv2
+    angle = _estimate_skew(bin_img)
+    if not angle or abs(angle) < 0.12:
+        return gray, bin_img, color, 0.0
+    h, w = gray.shape[:2]
+    mat = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), angle, 1.0)
+    flags = cv2.INTER_CUBIC
+    gray2 = cv2.warpAffine(gray, mat, (w, h), flags=flags,
+                           borderMode=cv2.BORDER_CONSTANT, borderValue=255)
+    bin2 = cv2.warpAffine(bin_img, mat, (w, h), flags=flags,
+                          borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    color2 = cv2.warpAffine(color, mat, (w, h), flags=flags,
+                            borderMode=cv2.BORDER_CONSTANT, borderValue=(255, 255, 255))
+    return gray2, bin2, color2, angle
 
 
 def _components(mask, min_area=6):
@@ -1038,13 +1225,14 @@ def _events_to_tokens(events, line_no, warnings):
 
 def detect_key_from_image(gray, engine):
     """在图片上半部分找 1=X 这样的调号标注。找不到返回 None。"""
-    if not isinstance(engine, TesseractEngine) or not engine.available():
+    tess = engine if isinstance(engine, TesseractEngine) else getattr(engine, "tesseract", None)
+    if tess is None or not tess.available():
         return None
     import cv2
     h = gray.shape[0]
     top = gray[0:max(20, int(h * 0.22)), :]
     try:
-        txt = engine._mod.image_to_string(top, config="--psm 6")
+        txt = tess._mod.image_to_string(top, config="--psm 6")
     except Exception:
         return None
     m = re.search(r"1\s*[=＝:：]\s*([A-Ga-g])\s*([#b♯♭]?)", txt)
@@ -1111,6 +1299,7 @@ def recognize_image(path, key=None, tempo=None, beats_per_bar=None,
         on_progress(0.05, "读取图片")
     gray, color = read_image_gray(path)
     gray, bin_img = _binarize(gray)
+    gray, bin_img, color, skew = _deskew(gray, bin_img, color)
 
     eng = get_engine(engine)
     if on_progress:

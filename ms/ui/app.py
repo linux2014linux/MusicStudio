@@ -25,7 +25,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
 
 from .. import (model, gm, midi_io, synth, render, audio_io, transport,
-                recording, realtime, fx, clipboard, jianpu)
+                recording, realtime, fx, clipboard, jianpu, basic_pitch_io)
 from ..model import (
     Project, Track, MidiClip, AudioClip, Note, DRUM_CHANNEL, TRACK_COLORS,
     GRID_DIVISIONS, COMMON_TIME_SIGNATURES, create_demo_project, clamp,
@@ -167,6 +167,7 @@ class App(tk.Tk):
         self.show_note_list_pane = tk.BooleanVar(value=True)  # 下方右侧：音符列表
         self.note_list = None
         self._exporting = False
+        self._converting_audio_to_midi = False
         self._busy_note = 0
         self._ui = queue.Queue()
         self._recorder = None
@@ -346,6 +347,8 @@ class App(tk.Tk):
         f.add_command(label="导入音频到时间线…", command=self.import_audio)
         f.add_command(label="导入简谱图片 → MIDI…", accelerator="Ctrl+Shift+J",
                       command=self.import_jianpu_dialog)
+        f.add_command(label="音频转 MIDI…（Basic Pitch）",
+                      command=self.convert_audio_to_midi_dialog)
         f.add_separator()
         f.add_command(label="导出 MIDI…", command=self.export_midi)
         f.add_command(label="导出音频（WAV / MP3）…", command=self.export_audio_dialog)
@@ -1008,6 +1011,29 @@ class App(tk.Tk):
             self._set_status("导出失败：%s" % msg.get("error", ""))
             try:
                 messagebox.showerror("导出失败", str(msg.get("error", "")))
+            except Exception:
+                pass
+        elif kind == "audio_to_midi_progress":
+            self._set_status("音频转 MIDI中 %5.1f%% %s"
+                             % (float(msg.get("ratio", 0.0)) * 100.0,
+                                msg.get("text", "")))
+        elif kind == "audio_to_midi_done":
+            self._converting_audio_to_midi = False
+            info = msg.get("info", {})
+            self._set_status("已转换 MIDI：%s（%s）"
+                             % (info.get("path", ""), basic_pitch_io.describe(info)))
+            try:
+                messagebox.showinfo(
+                    "音频转 MIDI完成",
+                    "已转换：\n%s\n\n%s" % (info.get("path", ""),
+                                            basic_pitch_io.describe(info)))
+            except Exception:
+                pass
+        elif kind == "audio_to_midi_error":
+            self._converting_audio_to_midi = False
+            self._set_status("音频转 MIDI失败：%s" % msg.get("error", ""))
+            try:
+                messagebox.showerror("音频转 MIDI失败", str(msg.get("error", "")))
             except Exception:
                 pass
 
@@ -4431,6 +4457,43 @@ class App(tk.Tk):
             self._ui.put({"type": "export_done", "info": info})
         except Exception as exc:
             self._ui.put({"type": "export_error", "error": str(exc)})
+
+    # ------------------------------------------------------- 音频转 MIDI
+    def convert_audio_to_midi_dialog(self):
+        """文件菜单：选一段音频，用 Basic Pitch 在后台转成 .mid 文件。"""
+        if self._converting_audio_to_midi:
+            self._set_status("正在转换音频，请稍候…")
+            return
+        source = filedialog.askopenfilename(
+            title="选择要转成 MIDI 的音频",
+            filetypes=[("常见音频", " ".join("*" + x for x in basic_pitch_io.SUPPORTED_AUDIO_EXTS)),
+                       ("所有文件", "*.*")])
+        if not source:
+            return
+        base = os.path.splitext(os.path.basename(source))[0] or "音频转MIDI"
+        output = filedialog.asksaveasfilename(
+            title="保存转换出的 MIDI", defaultextension=".mid",
+            initialfile="%s.mid" % base,
+            filetypes=[("MIDI 文件", "*.mid *.midi"), ("所有文件", "*.*")])
+        if not output:
+            return
+        self._converting_audio_to_midi = True
+        self._set_status("开始音频转 MIDI：%s（Basic Pitch 在后台运行）"
+                         % os.path.basename(source))
+        thread = threading.Thread(target=self._convert_audio_to_midi_worker,
+                                  args=(source, output), daemon=True)
+        thread.start()
+
+    def _convert_audio_to_midi_worker(self, source, output):
+        def progress(ratio, text=""):
+            self._ui.put({"type": "audio_to_midi_progress",
+                          "ratio": ratio, "text": text})
+        try:
+            info = basic_pitch_io.convert_audio_to_midi(
+                source, output, on_progress=progress)
+            self._ui.put({"type": "audio_to_midi_done", "info": info})
+        except Exception as exc:
+            self._ui.put({"type": "audio_to_midi_error", "error": str(exc)})
 
     # ---------------------------------------------------------------- 音色库
     def load_sf2_dialog(self):
