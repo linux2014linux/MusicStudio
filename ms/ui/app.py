@@ -373,11 +373,6 @@ class App(tk.Tk):
         t.add_command(label="切换节拍器", command=self.toggle_metronome)
         t.add_separator()
         t.add_command(label="速度与拍号…（BPM / 几几拍）", command=self.project_settings_dialog)
-        t.add_separator()
-        t.add_command(label="单独播放当前片段", accelerator="Ctrl+E",
-                      command=self.play_selected_clip)
-        t.add_command(label="循环播放当前片段", accelerator="Ctrl+Shift+E",
-                      command=lambda: self.play_selected_clip(loop=True))
         t.add_command(label="试听卷帘里选中的音符", command=self.audition_selected_notes)
         t.add_separator()
         t.add_checkbutton(label="播放时视图跟随播放头（实时滚动，默认开启）",
